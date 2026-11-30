@@ -1,11 +1,182 @@
-﻿#root {
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 2rem;
-    text-align: center;
+﻿.app {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 16px;
 }
 
-th, td {
-    padding-left: 1rem;
-    padding-right: 1rem;
+.topbar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.topbar h1 {
+  margin: 0;
+  font-size: 1.5rem;
+}
+.muted {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.banner {
+  background: color-mix(in srgb, var(--failed) 12%, var(--surface));
+  border: 1px solid var(--failed);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--unknown);
+  border-radius: 8px;
+  padding: 14px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.tile.active {
+  outline: 2px solid var(--text);
+}
+.tile-count {
+  display: block;
+  font-size: 2rem;
+  font-weight: 700;
+}
+.tile-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.tile.status-Running { border-left-color: var(--running); }
+.tile.status-Succeeded { border-left-color: var(--succeeded); }
+.tile.status-Failed { border-left-color: var(--failed); }
+.tile.status-Queued { border-left-color: var(--queued); }
+.tile.status-Cancelled { border-left-color: var(--cancelled); }
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.filters select {
+  min-width: 160px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.table-wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 10px 12px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+}
+tbody tr {
+  cursor: pointer;
+}
+tbody tr:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 32px;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #fff;
+  background: var(--unknown);
+}
+.badge.status-Running { background: var(--running); }
+.badge.status-Succeeded { background: var(--succeeded); }
+.badge.status-Failed { background: var(--failed); }
+.badge.status-Queued { background: var(--queued); }
+.badge.status-Cancelled { background: var(--cancelled); }
+
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 100vw);
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  padding: 20px;
+  overflow-y: auto;
+  box-shadow: -8px 0 24px rgb(0 0 0 / 15%);
+}
+.drawer h2 {
+  margin: 0 0 8px;
+  padding-right: 32px;
+}
+.drawer .close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: none;
+  border: none;
+  font-size: 1.6rem;
+  cursor: pointer;
+  color: var(--text);
+}
+.drawer dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  margin-top: 14px;
+}
+.drawer dd {
+  margin: 2px 0 0;
+}
+.drawer .details {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 600px) {
+  .tiles {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }

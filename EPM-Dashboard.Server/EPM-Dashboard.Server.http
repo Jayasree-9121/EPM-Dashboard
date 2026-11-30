@@ -1,6 +1,16 @@
 @EPM_Dashboard.Server_HostAddress = http://localhost:5007
 
-GET {{EPM_Dashboard.Server_HostAddress}}/weatherforecast/
+GET {{EPM_Dashboard.Server_HostAddress}}/api/jobs?hours=24
+Accept: application/json
+
+###
+
+GET {{EPM_Dashboard.Server_HostAddress}}/api/summary?hours=24
+Accept: application/json
+
+###
+
+GET {{EPM_Dashboard.Server_HostAddress}}/api/environments
 Accept: application/json
 
 ###
