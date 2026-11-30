@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="epm-dashboard.client/epm-dashboard.client.esproj">
+    <Build />
+    <Deploy />
+  </Project>
+  <Project Path="EPM-Dashboard.Server/EPM-Dashboard.Server.csproj" />
+</Solution>
