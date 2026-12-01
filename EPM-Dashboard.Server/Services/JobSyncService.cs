@@ -1,7 +1,7 @@
+using EPM_Dashboard.Server.Contracts;
 using EPM_Dashboard.Server.Data;
 using EPM_Dashboard.Server.Domain;
 using EPM_Dashboard.Server.Epm;
-using Microsoft.EntityFrameworkCore;
 
 namespace EPM_Dashboard.Server.Services;
 
@@ -32,7 +32,7 @@ public sealed record SyncResult(
 /// </summary>
 public sealed class JobSyncService(
     IEpmClient client,
-    IDbContextFactory<EpmDbContext> dbFactory,
+    IDataAccessProvider data,
     Microsoft.Extensions.Options.IOptions<SyncOptions> syncOptions,
     ILogger<JobSyncService> logger)
 {
@@ -63,65 +63,13 @@ public sealed class JobSyncService(
                 .Select(g => g.Last())
                 .ToList();
 
-            await using var db = await dbFactory.CreateDbContextAsync(ct);
-            var now = DateTimeOffset.UtcNow;
+            var reachable = snapshot.Environments.Where(e => e.Reachable)
+                .Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            // Existing rows for today's window, indexed by key.
-            var existing = await db.Jobs
-                .Where(r => r.StartTime == null || r.StartTime >= todayStart)
-                .ToDictionaryAsync(r => (r.Environment, r.Application, r.JobId), ct);
+            // With RunningOnly, a stored "Running" job that is no longer returned has finished; it is marked
+            // Unknown (only for environments that could be read this time).
+            var (inserted, updated) = await UpsertAsync(todays, todayStart, reachable, syncOptions.Value.RunningOnly);
 
-            int inserted = 0, updated = 0;
-            foreach (var job in todays)
-            {
-                var key = (job.Environment, job.Application, job.Id);
-                if (!existing.TryGetValue(key, out var row))
-                {
-                    row = new JobRecord
-                    {
-                        Environment = job.Environment,
-                        Application = job.Application,
-                        JobId = job.Id,
-                        FirstSeenUtc = now
-                    };
-                    db.Jobs.Add(row);
-                    inserted++;
-                }
-                else
-                {
-                    updated++;
-                }
-
-                row.JobName = job.Name;
-                row.JobType = job.Type;
-                row.UserName = job.User;
-                row.DefinitionJson = job.DefinitionJson;
-                row.StatusJson = job.StatusJson;
-                row.Status = job.Status;
-                row.RawStatusCode = job.RawStatusCode;
-                row.RawStatusText = job.RawStatusText;
-                row.StartTime = job.StartTime;
-                row.EndTime = job.EndTime;
-                row.Details = job.Details;
-                row.LastSyncedUtc = now;
-            }
-
-            // Only running jobs are fetched for now, so a stored "Running" job that is no longer returned has
-            // finished (or stopped). Its final status is not synced yet, so mark it Unknown instead of leaving a
-            // phantom running job. Skipped for environments that could not be read this time.
-            var fetchedKeys = todays.Select(j => (j.Environment, j.Application, j.Id)).ToHashSet();
-            var reachable = snapshot.Environments.Where(e => e.Reachable).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var (key, row) in existing)
-            {
-                if (syncOptions.Value.RunningOnly && row.Status == JobStatus.Running && !fetchedKeys.Contains(key) && reachable.Contains(row.Environment))
-                {
-                    row.Status = JobStatus.Unknown;
-                    row.RawStatusText = "No longer running (final status not synced yet)";
-                    row.LastSyncedUtc = now;
-                }
-            }
-
-            await db.SaveChangesAsync(ct);
             logger.LogInformation("EPM sync done: fetched {Fetched}, inserted {Inserted}, updated {Updated}",
                 todays.Count, inserted, updated);
 
@@ -131,5 +79,74 @@ public sealed class JobSyncService(
         {
             _gate.Release();
         }
+    }
+
+    private const string UpdateSql = """
+        UPDATE dbo.Job SET
+            JobName = @JobName, JobType = @JobType, UserName = @UserName,
+            DefinitionJson = @DefinitionJson, StatusJson = @StatusJson,
+            Status = @Status, RawStatusCode = @RawStatusCode, RawStatusText = @RawStatusText,
+            StartTime = @StartTime, EndTime = @EndTime, Details = @Details, LastSyncedUtc = @Now
+        WHERE Environment = @Environment AND Application = @Application AND JobId = @JobId
+        """;
+
+    private const string InsertSql = """
+        INSERT INTO dbo.Job
+            (Environment, Application, JobId, JobName, JobType, UserName, DefinitionJson, StatusJson,
+             Status, RawStatusCode, RawStatusText, StartTime, EndTime, Details, FirstSeenUtc, LastSyncedUtc)
+        VALUES
+            (@Environment, @Application, @JobId, @JobName, @JobType, @UserName, @DefinitionJson, @StatusJson,
+             @Status, @RawStatusCode, @RawStatusText, @StartTime, @EndTime, @Details, @Now, @Now)
+        """;
+
+    private const string MarkFinishedSql = """
+        UPDATE dbo.Job SET Status = 'Unknown',
+            RawStatusText = 'No longer running (final status not synced yet)', LastSyncedUtc = @Now
+        WHERE Id = @Id
+        """;
+
+    /// <summary>Upserts jobs on (Environment, Application, JobId) within today's window.</summary>
+    private async Task<(int Inserted, int Updated)> UpsertAsync(
+        IReadOnlyList<Job> jobs, DateTimeOffset todayStart,
+        ISet<string> reachableEnvironments, bool runningOnly)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var existing = (await data.GetItemsAsync<JobRecord>(
+                "SELECT * FROM dbo.Job WHERE StartTime IS NULL OR StartTime >= @todayStart", new { todayStart }))
+            .ToDictionary(r => (r.Environment, r.Application, r.JobId));
+
+        var toInsert = new List<object>();
+        var toUpdate = new List<object>();
+        foreach (var job in jobs)
+        {
+            var p = new
+            {
+                job.Environment, job.Application, JobId = job.Id,
+                JobName = job.Name, JobType = job.Type, UserName = job.User,
+                job.DefinitionJson, job.StatusJson,
+                Status = job.Status.ToString(), job.RawStatusCode, job.RawStatusText,
+                job.StartTime, job.EndTime, job.Details, Now = now
+            };
+            (existing.ContainsKey((job.Environment, job.Application, job.Id)) ? toUpdate : toInsert).Add(p);
+        }
+
+        // UpdateItem has no try/catch, so a failure surfaces to the caller instead of being swallowed.
+        if (toUpdate.Count > 0) data.UpdateItem(UpdateSql, toUpdate);
+        if (toInsert.Count > 0) data.UpdateItem(InsertSql, toInsert);
+
+        if (runningOnly)
+        {
+            // A stored "Running" job that is no longer returned has finished (or stopped); its final status is
+            // not synced yet, so mark it Unknown instead of leaving a phantom running job.
+            var fetchedKeys = jobs.Select(j => (j.Environment, j.Application, j.Id)).ToHashSet();
+            var finished = existing
+                .Where(kv => kv.Value.Status == JobStatus.Running && !fetchedKeys.Contains(kv.Key) &&
+                             reachableEnvironments.Contains(kv.Value.Environment))
+                .Select(kv => (object)new { kv.Value.Id, Now = now })
+                .ToList();
+            if (finished.Count > 0) data.UpdateItem(MarkFinishedSql, finished);
+        }
+
+        return (toInsert.Count, toUpdate.Count);
     }
 }

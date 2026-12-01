@@ -390,3 +390,17 @@ tbody tr:hover {
     display: none;
   }
 }
+
+/* Long environment URLs: keep the link on one line inside the card and truncate with an ellipsis. */
+.env-card {
+  min-width: 0;
+}
+.env-card dd {
+  min-width: 0;
+}
+.env-link {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

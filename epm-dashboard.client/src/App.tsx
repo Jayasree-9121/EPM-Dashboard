@@ -2,6 +2,7 @@
 import { Layout } from './components/Layout'
 import { DashboardPage } from './pages/DashboardPage'
 import { EnvironmentsPage } from './pages/EnvironmentsPage'
+import { ActivityPage } from './pages/ActivityPage'
 import { JobsPage } from './pages/JobsPage'
 import './App.css'
 
@@ -13,6 +14,7 @@ function App() {
           <Route index element={<DashboardPage />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route path="environments" element={<EnvironmentsPage />} />
+          <Route path="activity" element={<ActivityPage />} />
           <Route path="*" element={<DashboardPage />} />
         </Route>
       </Routes>

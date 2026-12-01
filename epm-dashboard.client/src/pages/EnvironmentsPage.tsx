@@ -16,24 +16,27 @@ export function EnvironmentsPage() {
 
       <div className="env-grid">
         {envs.map((e) => (
-          <div key={e.name} className={`env-card ${e.reachable ? 'ok' : 'bad'}`}>
+          <div key={e.id} className="env-card">
             <div className="env-title">
               <h2>{e.name}</h2>
-              <span className={`badge ${e.reachable ? 'status-Succeeded' : 'status-Failed'}`}>
-                {e.reachable ? 'Reachable' : 'Unreachable'}
-              </span>
             </div>
             <dl>
-              <dt>Jobs loaded</dt>
-              <dd>{e.jobCount}</dd>
-              <dt>Last refreshed</dt>
-              <dd>{new Date(e.lastRefreshedUtc).toLocaleString()}</dd>
-              {e.error && (
-                <>
-                  <dt>Error</dt>
-                  <dd className="details">{e.error}</dd>
-                </>
-              )}
+              <dt>URL</dt>
+              <dd className="details">
+                {/^https?:\/\//i.test(e.url) ? (
+                  <a
+                    className="env-link"
+                    href={`${e.url.replace(/\/+$/, '')}/HyperionPlanning`}
+                    title={`${e.url.replace(/\/+$/, '')}/HyperionPlanning`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {`${e.url.replace(/\/+$/, '')}/HyperionPlanning`}
+                  </a>
+                ) : (
+                  e.url
+                )}
+              </dd>
             </dl>
           </div>
         ))}

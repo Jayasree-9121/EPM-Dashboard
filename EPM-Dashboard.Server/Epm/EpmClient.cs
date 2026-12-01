@@ -4,8 +4,9 @@ using System.Text;
 using System.Text.Json;
 using EPM_Dashboard.Server.Data;
 using EPM_Dashboard.Server.Domain;
-using Microsoft.EntityFrameworkCore;
+using EPM_Dashboard.Server.Contracts;
 using Microsoft.Extensions.Options;
+using Environment = EPM_Dashboard.Server.Domain.Environment;
 
 namespace EPM_Dashboard.Server.Epm;
 
@@ -18,7 +19,7 @@ namespace EPM_Dashboard.Server.Epm;
 public sealed class EpmClient(
     IHttpClientFactory httpClientFactory,
     IOptionsMonitor<EpmOptions> options,
-    IDbContextFactory<EpmDbContext> dbFactory,
+    IDataAccessProvider data,
     IOptions<EPM_Dashboard.Server.Services.SyncOptions> syncOptions,
     ILogger<EpmClient> logger) : IEpmClient
 {
@@ -28,61 +29,87 @@ public sealed class EpmClient(
     /// <summary>Environments come from dbo.Environment (Name, Env_URL); credentials and overrides from configuration.</summary>
     private async Task<List<EpmEnvironmentOptions>> LoadEnvironmentsAsync(CancellationToken ct)
     {
-        var opts = options.CurrentValue;
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var rows = await db.Environments.AsNoTracking().ToListAsync(ct);
+        var environments = await data.GetItemsAsync<Environment>("SELECT ID AS Id, Name, Env_URL AS URL FROM dbo.Environment WHERE IsActive = 1", new { });
 
         var result = new List<EpmEnvironmentOptions>();
-        foreach (var row in rows.Where(r => !string.IsNullOrWhiteSpace(r.EnvUrl)))
+        foreach (var row in environments.Where(r => !string.IsNullOrWhiteSpace(r.URL)))
         {
-            var over = opts.Environments.FirstOrDefault(
-                e => e.Name.Equals(row.Name, StringComparison.OrdinalIgnoreCase));
             result.Add(new EpmEnvironmentOptions
             {
-                Name = row.Name,
-                BaseUrl = row.EnvUrl!.Trim(),
-                ApiVersion = over?.ApiVersion ?? "v3",
-                Username = !string.IsNullOrEmpty(over?.Username) ? over!.Username : opts.Username,
-                Password = !string.IsNullOrEmpty(over?.Password) ? over!.Password : opts.Password,
-                Applications = over?.Applications ?? []
+                ApplicationName = row.Name,
+                URL = row.URL,
+                ApiVersion = "v3",
+                Username = options.CurrentValue.Username,
+                Password = options.CurrentValue.Password
             });
         }
-
-        // Config-only environments (not present in the table) are still honoured.
-        result.AddRange(opts.Environments.Where(e =>
-            !string.IsNullOrWhiteSpace(e.BaseUrl) &&
-            !result.Any(r => r.Name.Equals(e.Name, StringComparison.OrdinalIgnoreCase))));
         return result;
     }
 
     public async Task<JobsSnapshot> GetJobsAsync(CancellationToken cancellationToken)
     {
         var environments = await LoadEnvironmentsAsync(cancellationToken);
+
         if (environments.Count == 0)
+        {
             logger.LogWarning("No EPM environments found in dbo.Environment (or configuration); nothing to fetch.");
+            return new JobsSnapshot([], []);
+        }
+            
+        var results = await Task.WhenAll(environments.Select(env => FetchEnvironmentAsync(env, cancellationToken)));
 
-        var results = await Task.WhenAll(
-            environments.Select(env => FetchEnvironmentAsync(env, cancellationToken)));
+        return new JobsSnapshot(results.SelectMany(r => r.Jobs).ToList(),results.Select(r => r.Status).ToList());
+    }
 
-        return new JobsSnapshot(
-            results.SelectMany(r => r.Jobs).ToList(),
+    public async Task<UserActivitySnapshot> GetUserActivityAsync(int hours, CancellationToken cancellationToken)
+    {
+        var environments = await LoadEnvironmentsAsync(cancellationToken);
+        var results = await Task.WhenAll(environments.Select(env => FetchActivityAsync(env, hours, cancellationToken)));
+        return new UserActivitySnapshot(
+            results.SelectMany(r => r.Items).OrderByDescending(a => a.Timestamp ?? DateTimeOffset.MinValue).ToList(),
             results.Select(r => r.Status).ToList());
     }
 
-    private async Task<(IReadOnlyList<Job> Jobs, EnvironmentStatus Status)> FetchEnvironmentAsync(
-        EpmEnvironmentOptions env, CancellationToken ct)
+    /// <summary>Read-only GET against the configured activity resource; one environment failing only marks that environment.</summary>
+    private async Task<(IReadOnlyList<UserActivity> Items, EnvironmentActivityStatus Status)> FetchActivityAsync(
+        EpmEnvironmentOptions env, int hours, CancellationToken ct)
     {
         try
         {
             var http = httpClientFactory.CreateClient(HttpClientName);
-            var apps = env.Applications.Count > 0
-                ? env.Applications
-                : await GetApplicationNamesAsync(http, env, ct);
+            var since = DateTimeOffset.UtcNow.AddHours(-Math.Max(1, hours));
+            // User Login Report: synchronous GET, all users, dates are UTC days (YYYY-MM-DD), max 120 days.
+            var from = since.UtcDateTime.ToString("yyyy-MM-dd");
+            var to = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
+            var path = $"{options.CurrentValue.ActivityPath}?from_date={from}&to_date={to}";
+            var items = new List<UserActivity>();
 
-            var perApp = await Task.WhenAll(apps.Select(app => GetJobsForApplicationAsync(http, env, app, ct)));
-            var jobs = perApp.SelectMany(j => j).ToList();
+            using var doc = await GetJsonAsync(http, env, path, ct);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.Number && st.GetInt32() != 0)
+            {
+                var msg = root.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.Object
+                    ? $"{GetString(err, "errorcode")}: {GetString(err, "errormessage")}"
+                    : "EPM returned a failure status.";
+                throw new InvalidOperationException(msg);
+            }
+            if (root.TryGetProperty("details", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var when = GetActivityTime(item, "accessdateandtime");
+                    if (when is not null && when < since) continue;
+                    items.Add(new UserActivity(
+                        env.ApplicationName,
+                        GetString(item, "userlogin") ?? "(unknown)",
+                        "Login",
+                        when,
+                        GetString(item, "ipaddress"),
+                        null));
+                }
+            }
 
-            return (jobs, new EnvironmentStatus(env.Name, true, null, DateTimeOffset.UtcNow, jobs.Count));
+            return (items, new EnvironmentActivityStatus(env.ApplicationName, true, null, items.Count));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -90,8 +117,43 @@ public sealed class EpmClient(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to read jobs from EPM environment {Environment}", env.Name);
-            return ([], new EnvironmentStatus(env.Name, false, ex.Message, DateTimeOffset.UtcNow, 0));
+            logger.LogWarning(ex, "Failed to read user activity from EPM environment {Environment}", env.ApplicationName);
+            return ([], new EnvironmentActivityStatus(env.ApplicationName, false, ex.Message, 0));
+        }
+    }
+
+    /// <summary>The login report writes times as text, e.g. "July 3, 2025 11:34:33 UTC".</summary>
+    private static DateTimeOffset? GetActivityTime(JsonElement e, string name)
+    {
+        var text = GetString(e, name)?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (DateTimeOffset.TryParseExact(text, "MMMM d, yyyy HH:mm:ss 'UTC'", inv,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var dt)) return dt;
+        return DateTimeOffset.TryParse(text.Replace(" UTC", ""), inv,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out dt) ? dt : null;
+    }
+
+    private async Task<(IReadOnlyList<Job> Jobs, EnvironmentStatus Status)> FetchEnvironmentAsync(EpmEnvironmentOptions env, CancellationToken ct)
+    {
+        try
+        {
+            var http = httpClientFactory.CreateClient(HttpClientName);
+            var apps = await GetApplicationNamesAsync(http, env, ct);
+
+            var perApp = await Task.WhenAll(apps.Select(app => GetJobsForApplicationAsync(http, env, app, ct)));
+            var jobs = perApp.SelectMany(j => j).ToList();
+
+            return (jobs, new EnvironmentStatus(env.ApplicationName, true, null, DateTimeOffset.UtcNow, jobs.Count));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to read jobs from EPM environment {Environment}", env.ApplicationName);
+            return ([], new EnvironmentStatus(env.ApplicationName, false, ex.Message, DateTimeOffset.UtcNow, 0));
         }
     }
 
@@ -111,98 +173,87 @@ public sealed class EpmClient(
         return names;
     }
 
+    /// <summary>
+    /// Read-only: GET jobdefinitions and GET jobs?limit=&amp;offset= only. Nothing is ever POSTed, so the sync never
+    /// creates a job in the EPM job console. Jobs already running in Oracle are returned (everything if RunningOnly is off).
+    /// </summary>
     private async Task<List<Job>> GetJobsForApplicationAsync(
         HttpClient http, EpmEnvironmentOptions env, string app, CancellationToken ct)
     {
-        // Oracle has no "list job statuses" endpoint. The documented bulk route is a JOBCONSOLE_EXPORT job:
-        //   1. GET jobdefinitions                       -> which job types exist in this application
-        //   2. POST jobs {JOBCONSOLE_EXPORT, ndays=1, jobStatusCodes=1 (Processing)}  -> read-only export job
-        //   3. GET jobs/{id} until the export finishes
-        //   4. GET /interop/.../applicationsnapshots/{file}/contents -> ZIP with a CSV of job console records
-        //   5. Join each CSV row to its definition.
         var definitions = await GetJobDefinitionsAsync(http, env, app, ct);
-        var jobTypes = definitions.Keys
-            .Select(k => k.Type.ToUpperInvariant()).Where(t => t.Length > 0).Distinct().ToList();
-
         var runningOnly = syncOptions.Value.RunningOnly;
-        var csv = await ExportJobConsoleAsync(http, env, app, jobTypes, runningOnly, ct);
-        var records = JobConsoleCsv.Parse(csv);
-        if (records.Count > 0)
-            logger.LogInformation("Job console export columns for {Environment}/{Application}: {Columns}",
-                env.Name, app, string.Join(" | ", records[0].Keys));
+        var jobs = new List<Job>();
+        var offset = 0;
+        var hasMore = true;
 
-        return records.Select(r => JobConsoleCsv.ToJob(env.Name, app, r, definitions, runningOnly)).ToList();
-    }
-
-    /// <summary>
-    /// Runs the read-only JOBCONSOLE_EXPORT job for the last day and returns the CSV text.
-    /// NOTE: this is not "Execute a Job" for a real rule; it only exports job console records.
-    /// </summary>
-    private async Task<string> ExportJobConsoleAsync(
-        HttpClient http, EpmEnvironmentOptions env, string app, IReadOnlyList<string> jobTypes,
-        bool runningOnly, CancellationToken ct)
-    {
-        var baseName = $"epmdash_{DateTime.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid().ToString("N")[..6]}";
-        var jobsPath = $"/HyperionPlanning/rest/{env.ApiVersion}/applications/{Uri.EscapeDataString(app)}/jobs";
-
-        var payload = new
+        while (hasMore)
         {
-            jobType = "JOBCONSOLE_EXPORT",
-            jobName = "EPM Dashboard job console export",
-            parameters = new Dictionary<string, string>
+            var path = $"/HyperionPlanning/rest/{env.ApiVersion}/applications/{Uri.EscapeDataString(app)}/jobs" +
+                       $"?limit={PageSize}&offset={offset}";
+            using var doc = await GetJsonAsync(http, env, path, ct);
+            var root = doc.RootElement;
+
+            var count = 0;
+            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
             {
-                ["fileName"] = baseName + ".csv",
-                ["ndays"] = "1",
-                ["jobTypes"] = jobTypes.Count > 0 ? string.Join(",", jobTypes) : "all",
-                ["jobStatusCodes"] = runningOnly ? "1" : "all", // 1 = Processing
-                ["exportErrorDetails"] = "false"
+                foreach (var item in items.EnumerateArray())
+                {
+                    count++;
+                    var job = ToJob(env.ApplicationName, app, item, definitions);
+                    // Skip console-export jobs left behind by earlier syncs, and finished jobs when only running ones are wanted.
+                    if (job.Type.Equals("JOBCONSOLE_EXPORT", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (runningOnly && job.Status != JobStatus.Running) continue;
+                    jobs.Add(job);
+                }
             }
-        };
 
-        using var started = await SendJsonAsync(http, env, HttpMethod.Post, jobsPath, payload, ct);
-        var exportJobId = GetString(started.RootElement, "jobId") ?? GetString(started.RootElement, "jobID")
-            ?? throw new InvalidOperationException("Job console export did not return a job id.");
-
-        // Wait for the export job (status -1 = in progress, 0 = success).
-        var deadline = DateTime.UtcNow.AddMinutes(2);
-        while (true)
-        {
-            using var st = await GetJsonAsync(http, env, $"{jobsPath}/{exportJobId}", ct);
-            var code = GetInt(st.RootElement, "status");
-            if (code == 0) break;
-            if (code is not null and not -1)
-                throw new InvalidOperationException(
-                    $"Job console export failed: {GetString(st.RootElement, "details") ?? "status " + code}");
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("Job console export did not finish in 2 minutes.");
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            hasMore = root.TryGetProperty("hasMore", out var hm) && hm.ValueKind == JsonValueKind.True && count > 0;
+            offset += count;
         }
 
-        // The docs do not name the ZIP, so try the likely spellings of the requested file name.
-        foreach (var candidate in new[] { baseName + ".csv", baseName + ".zip", baseName + ".csv.zip", baseName })
-        {
-            var bytes = await TryDownloadAsync(http, env, candidate, ct);
-            if (bytes is not null) return JobConsoleCsv.ExtractCsv(bytes);
-        }
-
-        throw new InvalidOperationException(
-            $"Job console export finished but its file could not be downloaded (tried names based on '{baseName}').");
+        return jobs;
     }
 
-    /// <summary>GET /interop/rest/11.1.2.3.600/applicationsnapshots/{file}/contents; null if the file is not found.</summary>
-    private static async Task<byte[]?> TryDownloadAsync(
-        HttpClient http, EpmEnvironmentOptions env, string fileName, CancellationToken ct)
+    private static Job ToJob(
+        string environment, string app, JsonElement item, Dictionary<(string Type, string Name), string> definitions)
     {
-        using var request = CreateRequest(env, HttpMethod.Get,
-            $"/interop/rest/11.1.2.3.600/applicationsnapshots/{Uri.EscapeDataString(fileName)}/contents");
-        request.Headers.Accept.Clear();
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-        using var response = await http.SendAsync(request, ct);
-        if (!response.IsSuccessStatusCode) return null;
+        var rawCode = GetInt(item, "status");
+        var text = GetString(item, "descriptiveStatus");
+        var name = GetString(item, "jobName") ?? "(unnamed)";
+        var type = GetString(item, "jobType") ?? "Unknown";
 
-        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-        // Errors can come back as 200 with a JSON body ({"status":..,"details":"Invalid file ..."}).
-        if (response.Content.Headers.ContentType?.MediaType == "application/json") return null;
-        return bytes;
+        var status = EpmStatusMapper.Map(text);
+        if (status == JobStatus.Unknown && rawCode == -1) status = JobStatus.Running; // -1 = in progress
+        definitions.TryGetValue((type.ToLowerInvariant(), name.ToLowerInvariant()), out var definitionJson);
+
+        return new Job(
+            Id: GetString(item, "jobId") ?? GetString(item, "id") ?? Guid.NewGuid().ToString("N"),
+            Environment: environment,
+            Application: app,
+            Name: name,
+            Type: type,
+            Status: status,
+            RawStatusCode: rawCode,
+            RawStatusText: text,
+            StartTime: GetTime(item, "startTime"),
+            EndTime: GetTime(item, "endTime"),
+            User: GetString(item, "user") ?? GetString(item, "userName"),
+            Details: GetString(item, "details"),
+            DefinitionJson: definitionJson,
+            StatusJson: item.GetRawText());
+    }
+
+    /// <summary>Oracle returns epoch milliseconds or a date string; accept both.</summary>
+    private static DateTimeOffset? GetTime(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var p)) return null;
+        if (p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var ms) && ms > 0)
+            return DateTimeOffset.FromUnixTimeMilliseconds(ms);
+        if (p.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(p.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var dt))
+            return dt;
+        return null;
     }
 
     /// <summary>
@@ -244,15 +295,15 @@ public sealed class EpmClient(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Could not read job definitions for {Environment}/{Application}", env.Name, app);
+            logger.LogWarning(ex, "Could not read job definitions for {Environment}/{Application}", env.ApplicationName, app);
         }
-
+            
         return result;
     }
 
     private static HttpRequestMessage CreateRequest(EpmEnvironmentOptions env, HttpMethod method, string path)
     {
-        var baseUri = new Uri(env.BaseUrl.TrimEnd('/') + "/");
+        var baseUri = new Uri(env.URL.TrimEnd('/') + "/");
         var request = new HttpRequestMessage(method, new Uri(baseUri, path.TrimStart('/')));
         var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{env.Username}:{env.Password}"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic", token);

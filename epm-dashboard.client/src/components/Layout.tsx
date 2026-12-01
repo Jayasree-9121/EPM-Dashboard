@@ -9,6 +9,7 @@ const NAV = [
   { to: '/', label: 'Dashboard', icon: '▦', end: true },
   { to: '/jobs', label: 'Jobs', icon: '☰', end: false },
   { to: '/environments', label: 'Environments', icon: '◉', end: false },
+  { to: '/activity', label: 'User Activity', icon: '⇄', end: false },
 ]
 
 function loadTheme(): Theme {
@@ -39,7 +40,6 @@ export function Layout() {
   }, [theme])
 
   const envs = envsQ.data ?? []
-  const down = envs.filter((e) => !e.reachable).length
   const nextTheme: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' }
 
   return (
@@ -55,15 +55,8 @@ export function Layout() {
 
         <div className="header-spacer" />
 
-        <span
-          className={`health ${envs.length === 0 ? '' : down === 0 ? 'ok' : 'bad'}`}
-          title={envs.map((e) => `${e.name}: ${e.reachable ? 'OK' : e.error}`).join('\n')}
-        >
-          {envs.length === 0
-            ? 'Checking…'
-            : down === 0
-              ? `${envs.length} environments healthy`
-              : `${down} of ${envs.length} unreachable`}
+        <span className="health" title={envs.map((e) => e.name).join('\n')}>
+          {envsQ.isLoading ? 'Loading…' : `${envs.length} environments`}
         </span>
 
         <span className="muted updated">

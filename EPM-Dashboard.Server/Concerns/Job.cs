@@ -32,6 +32,12 @@ public sealed record Job(
         StartTime is null ? null : ((EndTime ?? DateTimeOffset.UtcNow) - StartTime.Value).TotalSeconds;
 }
 
+public class Environment
+{
+    public string  Name { get; set; }
+    public string URL { get; set; }
+    public int Id { get; set; }
+}
 public sealed record EnvironmentStatus(
     string Name,
     bool Reachable,

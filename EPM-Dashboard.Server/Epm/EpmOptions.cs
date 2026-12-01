@@ -13,6 +13,11 @@ public sealed class EpmOptions
     public string Password { get; set; } = "";
 
     /// <summary>
+    /// Path (relative to the environment URL) of Oracle's User Login Report REST API (all users, pod-wide).
+    /// </summary>
+    public string ActivityPath { get; set; } = "/interop/rest/security/v1/report/userloginreport";
+
+    /// <summary>
     /// Optional per-environment overrides, matched by Name to dbo.Environment rows (credentials, applications, API version).
     /// An entry with no matching row is used as-is.
     /// </summary>
@@ -21,10 +26,10 @@ public sealed class EpmOptions
 
 public sealed class EpmEnvironmentOptions
 {
-    public string Name { get; set; } = "";
+    public string ApplicationName { get; set; } = "";
 
     /// <summary>e.g. https://mypod.oraclecloud.com</summary>
-    public string BaseUrl { get; set; } = "";
+    public string URL { get; set; } = "";
 
     public string ApiVersion { get; set; } = "v3";
 
@@ -32,7 +37,4 @@ public sealed class EpmEnvironmentOptions
     public string Username { get; set; } = "";
 
     public string Password { get; set; } = "";
-
-    /// <summary>Applications to read. Empty = discover through GET /applications.</summary>
-    public List<string> Applications { get; set; } = [];
 }

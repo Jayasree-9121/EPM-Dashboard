@@ -1,6 +1,7 @@
 using EPM_Dashboard.Server.Domain;
-using EPM_Dashboard.Server.Services;
+using EPM_Dashboard.Server.Providers;
 using Microsoft.AspNetCore.Mvc;
+using Environment = EPM_Dashboard.Server.Domain.Environment;
 
 namespace EPM_Dashboard.Server.Controllers;
 
@@ -27,9 +28,9 @@ public class JobsController(JobsService jobs) : ControllerBase
     }
 
     [HttpGet("environments")]
-    public async Task<ActionResult<IReadOnlyList<EnvironmentStatus>>> GetEnvironments(CancellationToken ct)
-    {
-        var snapshot = await jobs.GetSnapshotAsync(ct);
-        return Ok(snapshot.Environments);
+    public async Task<ActionResult<IEnumerable<Environment>>> GetEnvironments(CancellationToken ct)
+    { 
+        var environments = await jobs.GetEnvironments();
+        return Ok(environments);
     }
 }

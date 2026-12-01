@@ -13,7 +13,7 @@ export function JobDrawer({ job, onClose }: Props) {
         ×
       </button>
       <h2>{job.name}</h2>
-      <span className={`badge status-${job.status}`}>{job.status}</span>
+      <span className={`badge status-${job.status}`}>"Complated</span>
       <dl>
         <dt>Job ID</dt>
         <dd>{job.id}</dd>

@@ -1,4 +1,4 @@
-import type { EnvironmentStatus, Job, JobFilters, Summary } from './types'
+import type { EnvironmentStatus, Job, JobFilters, Summary, UserActivitySnapshot } from './types'
 
 async function get<T>(path: string, params: Record<string, string | number>): Promise<T> {
   const qs = new URLSearchParams()
@@ -25,4 +25,5 @@ export const api = {
       hours: f.hours,
     }),
   environments: () => get<EnvironmentStatus[]>('/api/environments', {}),
+  activity: (hours: number) => get<UserActivitySnapshot>('/api/activity', { hours }),
 }

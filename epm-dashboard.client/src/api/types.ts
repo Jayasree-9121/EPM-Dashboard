@@ -29,11 +29,9 @@ export interface Summary {
 }
 
 export interface EnvironmentStatus {
+  id: number
   name: string
-  reachable: boolean
-  error: string | null
-  lastRefreshedUtc: string
-  jobCount: number
+  url: string
 }
 
 export interface JobFilters {
@@ -41,4 +39,25 @@ export interface JobFilters {
   application: string
   status: string
   hours: number
+}
+
+export interface UserActivity {
+  environment: string
+  userName: string
+  action: string
+  timestamp: string | null
+  ipAddress: string | null
+  details: string | null
+}
+
+export interface EnvironmentActivityStatus {
+  environment: string
+  reachable: boolean
+  error: string | null
+  count: number
+}
+
+export interface UserActivitySnapshot {
+  items: UserActivity[]
+  environments: EnvironmentActivityStatus[]
 }
