@@ -1,20 +1,19 @@
+using EPM_Dashboard.Server.Data;
 using EPM_Dashboard.Server.Domain;
 using EPM_Dashboard.Server.Epm;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace EPM_Dashboard.Server.Services;
 
-public sealed record JobQuery(
-    string? Environment,
-    string? Application,
-    JobStatus? Status,
-    int Hours);
+public sealed record JobQuery(string? Environment, string? Application,JobStatus? Status, int Hours);
 
 /// <summary>
 /// Serves job data to the API. Snapshots are cached briefly so browser refreshes never
 /// translate into Oracle calls (protects rate limits and keeps credentials server-side).
 /// </summary>
-public sealed class JobsService(IEpmClient client, IOptionsMonitor<EpmOptions> options)
+public sealed class JobsService(
+    IDbContextFactory<EpmDbContext> dbFactory, JobSyncService sync, IOptionsMonitor<EpmOptions> options)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private JobsSnapshot? _cached;
@@ -29,7 +28,7 @@ public sealed class JobsService(IEpmClient client, IOptionsMonitor<EpmOptions> o
         try
         {
             if (_cached is not null && DateTimeOffset.UtcNow - _cachedAt < ttl) return _cached;
-            _cached = await client.GetJobsAsync(ct);
+            _cached = await LoadFromDatabaseAsync(ct);
             _cachedAt = DateTimeOffset.UtcNow;
             return _cached;
         }
@@ -39,10 +38,42 @@ public sealed class JobsService(IEpmClient client, IOptionsMonitor<EpmOptions> o
         }
     }
 
-    public async Task<IReadOnlyList<Job>> QueryAsync(JobQuery q, CancellationToken ct)
+    /// <summary>
+    /// The UI reads the synced table, never Oracle: each Oracle read is a job-console export on the pod,
+    /// so it must run on the sync schedule, not on every browser refresh.
+    /// </summary>
+    private async Task<JobsSnapshot> LoadFromDatabaseAsync(CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rows = await db.Jobs.AsNoTracking().ToListAsync(ct);
+
+        var jobs = rows.Select(r => new Job(
+            Id: r.JobId, Environment: r.Environment, Application: r.Application,
+            Name: r.JobName, Type: r.JobType, Status: r.Status,
+            RawStatusCode: r.RawStatusCode, RawStatusText: r.RawStatusText,
+            StartTime: r.StartTime, EndTime: r.EndTime, User: r.UserName, Details: r.Details)).ToList();
+
+        var envNames = (await db.Environments.AsNoTracking().Select(e => e.Name).ToListAsync(ct))
+            .Union(rows.Select(r => r.Environment), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var lastSync = rows.Count > 0 ? rows.Max(r => r.LastSyncedUtc) : DateTimeOffset.UtcNow;
+        var last = sync.LastEnvironments;
+
+        var environments = envNames.Select(name =>
+        {
+            var s = last?.FirstOrDefault(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var count = jobs.Count(j => j.Environment.Equals(name, StringComparison.OrdinalIgnoreCase));
+            return new EnvironmentStatus(name, s?.Reachable ?? true, s?.Error, s?.LastRefreshedUtc ?? lastSync, count);
+        }).ToList();
+
+        return new JobsSnapshot(jobs, environments);
+    }
+
+    /// <summary>Every job stored in the table, newest first. No filtering.</summary>
+    public async Task<IReadOnlyList<Job>> GetAllJobsAsync(CancellationToken ct)
     {
         var snapshot = await GetSnapshotAsync(ct);
-        return Filter(snapshot.Jobs, q)
+        return snapshot.Jobs
             .OrderByDescending(j => j.StartTime ?? DateTimeOffset.MinValue)
             .ToList();
     }

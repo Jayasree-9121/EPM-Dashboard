@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace EPM_Dashboard.Server.Domain;
 
 public enum JobStatus
@@ -22,7 +24,9 @@ public sealed record Job(
     DateTimeOffset? StartTime,
     DateTimeOffset? EndTime,
     string? User,
-    string? Details)
+    string? Details,
+    [property: JsonIgnore] string? DefinitionJson = null, // raw job-definition JSON; stored in SQL, not sent to the UI
+    [property: JsonIgnore] string? StatusJson = null)     // raw job-console CSV row as JSON; stored in SQL, not sent to the UI
 {
     public double? DurationSeconds =>
         StartTime is null ? null : ((EndTime ?? DateTimeOffset.UtcNow) - StartTime.Value).TotalSeconds;

@@ -9,14 +9,9 @@ namespace EPM_Dashboard.Server.Controllers;
 public class JobsController(JobsService jobs) : ControllerBase
 {
     [HttpGet("jobs")]
-    public async Task<ActionResult<IReadOnlyList<Job>>> GetJobs(
-        [FromQuery] string? environment,
-        [FromQuery] string? application,
-        [FromQuery] JobStatus? status,
-        [FromQuery] int hours = 24,
-        CancellationToken ct = default)
+    public async Task<ActionResult<IReadOnlyList<Job>>> GetJobs(CancellationToken ct)
     {
-        var result = await jobs.QueryAsync(new JobQuery(environment, application, status, hours), ct);
+        var result = await jobs.GetAllJobsAsync(ct);
         return Ok(result);
     }
 
