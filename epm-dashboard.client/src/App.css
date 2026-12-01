@@ -243,6 +243,7 @@
 .tile.status-Failed { border-left-color: var(--failed); }
 .tile.status-Queued { border-left-color: var(--queued); }
 .tile.status-Cancelled { border-left-color: var(--cancelled); }
+.tile.status-Unknown { border-left-color: var(--cancelled); }
 
 .filters {
   display: flex;
@@ -315,6 +316,7 @@ tbody tr:hover {
 .badge.status-Succeeded { background: var(--succeeded); }
 .badge.status-Failed { background: var(--failed); }
 .badge.status-Queued { background: var(--queued); }
+.badge.status-Unknown { background: var(--cancelled); }
 .badge.status-Cancelled { background: var(--cancelled); }
 
 .drawer {
@@ -389,4 +391,36 @@ tbody tr:hover {
   .health {
     display: none;
   }
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 0.85rem;
+}
+.pagination label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.pagination select,
+.pagination button,
+.filters input {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.pagination button {
+  cursor: pointer;
+}
+.pagination button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

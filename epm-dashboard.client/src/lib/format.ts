@@ -1,6 +1,6 @@
 import type { JobStatus } from '../api/types'
 
-export const STATUSES: JobStatus[] = ['Running', 'Succeeded', 'Failed', 'Queued', 'Cancelled']
+export const STATUSES: JobStatus[] = ['Running', 'Succeeded', 'Failed', 'Queued', 'Cancelled', 'Unknown']
 
 export function formatDuration(seconds: number | null): string {
   if (seconds == null) return '-'

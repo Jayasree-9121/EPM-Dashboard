@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>EPM_Dashboard.Server</RootNamespace>
     <SpaRoot>..\epm-dashboard.client</SpaRoot>
+    <UserSecretsId>958ccd3a-c20c-4907-9ada-cb6b893190f3</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

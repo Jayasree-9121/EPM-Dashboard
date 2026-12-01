@@ -361,3 +361,5 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Persisted EPM job IDs
+EPM-Dashboard.Server/App_Data/

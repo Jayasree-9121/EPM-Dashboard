@@ -1,41 +1,64 @@
-import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { useEffect, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { api, LOADING, refetchWhileLoading } from '../api/client'
 import type { Job, JobFilters } from '../api/types'
 import { JobDrawer } from '../components/JobDrawer'
 import { JobTable } from '../components/JobTable'
+import { Pagination } from '../components/Pagination'
 import { StatusTiles } from '../components/StatusTiles'
 import { STATUSES } from '../lib/format'
 
 export function JobsPage() {
   const [filters, setFilters] = useState<JobFilters>({
-    environment: '',
     application: '',
     status: '',
-    hours: 24,
+    search: '',
+    page: 1,
+    pageSize: 25,
   })
+  const [searchText, setSearchText] = useState('')
   const [selected, setSelected] = useState<Job | null>(null)
 
-  const jobsQ = useQuery({ queryKey: ['jobs', filters], queryFn: () => api.jobs(filters) })
-  const summaryQ = useQuery({ queryKey: ['summary', filters], queryFn: () => api.summary(filters) })
-  const envsQ = useQuery({ queryKey: ['environments'], queryFn: api.environments })
-  // Unfiltered list, used only to populate the application dropdown.
-  const allJobsQ = useQuery({
-    queryKey: ['jobs', 'all', filters.hours],
-    queryFn: () => api.jobs({ environment: '', application: '', status: '', hours: filters.hours }),
-  })
+  // Debounce typing so the API is not hit on every keystroke.
+  useEffect(() => {
+    const t = setTimeout(
+      () => setFilters((f) => (f.search === searchText ? f : { ...f, search: searchText, page: 1 })),
+      300,
+    )
+    return () => clearTimeout(t)
+  }, [searchText])
 
-  const applications = useMemo(
-    () => [...new Set((allJobsQ.data ?? []).map((j) => j.application))].sort(),
-    [allJobsQ.data],
-  )
-  const set = (patch: Partial<JobFilters>) => setFilters((f) => ({ ...f, ...patch }))
+  // Any filter change returns to page 1.
+  const set = (patch: Partial<JobFilters>) => setFilters((f) => ({ ...f, page: 1, ...patch }))
+
+  const jobsQ = useQuery({
+    queryKey: ['jobs', filters],
+    queryFn: () => api.jobs(filters),
+    placeholderData: keepPreviousData, // keep the old page visible while the next one loads
+    retry: false,
+    refetchInterval: refetchWhileLoading,
+  })
+  const summaryQ = useQuery({
+    queryKey: ['summary', filters.application],
+    queryFn: () => api.summary(filters.application),
+    retry: false,
+    refetchInterval: refetchWhileLoading,
+  })
+  const appsQ = useQuery({
+    queryKey: ['applications'],
+    queryFn: api.applications,
+    retry: false,
+    refetchInterval: refetchWhileLoading,
+  })
+  const loading = jobsQ.error?.message === LOADING
+
+  const result = jobsQ.data
 
   return (
     <>
       <div className="page-head">
         <h1>Jobs</h1>
-        <span className="muted">{jobsQ.data ? `${jobsQ.data.length} jobs` : ''}</span>
+        <span className="muted">{result ? `${result.total} jobs` : jobsQ.isLoading ? 'Loading…' : ''}</span>
       </div>
 
       <StatusTiles
@@ -46,19 +69,10 @@ export function JobsPage() {
 
       <section className="filters">
         <label>
-          Environment
-          <select value={filters.environment} onChange={(e) => set({ environment: e.target.value })}>
-            <option value="">All</option>
-            {(envsQ.data ?? []).map((e) => (
-              <option key={e.name}>{e.name}</option>
-            ))}
-          </select>
-        </label>
-        <label>
           Application
           <select value={filters.application} onChange={(e) => set({ application: e.target.value })}>
             <option value="">All</option>
-            {applications.map((a) => (
+            {(appsQ.data ?? []).map((a) => (
               <option key={a}>{a}</option>
             ))}
           </select>
@@ -73,20 +87,31 @@ export function JobsPage() {
           </select>
         </label>
         <label>
-          Window
-          <select value={filters.hours} onChange={(e) => set({ hours: Number(e.target.value) })}>
-            <option value={1}>Last hour</option>
-            <option value={6}>Last 6 hours</option>
-            <option value={24}>Last 24 hours</option>
-            <option value={72}>Last 3 days</option>
-            <option value={168}>Last 7 days</option>
-          </select>
+          Search
+          <input value={searchText} onChange={(e) => setSearchText(e.target.value)} placeholder="Job name or type" />
         </label>
       </section>
 
-      {jobsQ.isError && <div className="banner">Could not load jobs: {String(jobsQ.error)}</div>}
+      {loading && (
+        <div className="banner">
+          Loading jobs and statuses from Oracle EPM. The first load runs every job and can take several minutes; this page
+          updates automatically.
+        </div>
+      )}
+      {jobsQ.isError && !loading && <div className="banner">Could not load jobs: {String(jobsQ.error)}</div>}
 
-      <JobTable jobs={jobsQ.data ?? []} onSelect={setSelected} />
+      <JobTable jobs={result?.items ?? []} onSelect={setSelected} />
+
+      {result && (
+        <Pagination
+          page={result.page}
+          totalPages={result.totalPages}
+          total={result.total}
+          pageSize={result.pageSize}
+          onPage={(page) => setFilters((f) => ({ ...f, page }))}
+          onPageSize={(pageSize) => set({ pageSize })}
+        />
+      )}
 
       {selected && <JobDrawer job={selected} onClose={() => setSelected(null)} />}
     </>
