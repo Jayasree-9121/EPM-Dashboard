@@ -15,6 +15,9 @@ public sealed class SyncOptions
     /// <summary>true = only jobs that are running now (phase 1). false = every job that started today, any status.</summary>
     public bool RunningOnly { get; set; } = true;
 
+    /// <summary>How many days of job history to pull from the Oracle job console (today counts as day 1).</summary>
+    public int Days { get; set; } = 30;
+
     /// <summary>Each sync runs one export job per application on the pod, so keep this modest.</summary>
     public int IntervalMinutes { get; set; } = 15;
 }
@@ -46,7 +49,8 @@ public sealed class JobSyncService(
         await _gate.WaitAsync(ct); // never run two syncs at once
         try
         {
-            var todayStart = new DateTimeOffset(DateTime.Today);
+            // Start of the history window: local midnight, (Days - 1) days ago.
+            var todayStart = new DateTimeOffset(DateTime.Today.AddDays(-(Math.Max(1, syncOptions.Value.Days) - 1)));
             var snapshot = await client.GetJobsAsync(ct);
 
             foreach (var env in snapshot.Environments.Where(e => !e.Reachable))
@@ -54,8 +58,8 @@ public sealed class JobSyncService(
 
             LastEnvironments = snapshot.Environments;
 
-            // The console export is already limited to running jobs from the last day; a row whose start time
-            // could not be parsed is kept (it is running now), anything that started before today is dropped.
+            // The console export covers the last Sync:Days days; a row whose start time could not be parsed is
+            // kept, anything that started before the window is dropped.
             // De-duplicate on the natural key in case Oracle returns a job twice.
             var todays = snapshot.Jobs
                 .Where(j => j.StartTime is null || j.StartTime >= todayStart)

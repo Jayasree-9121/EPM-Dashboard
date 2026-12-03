@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { Job, JobFilters } from '../api/types'
+import type { Job, JobFilters, Summary } from '../api/types'
 import { JobDrawer } from '../components/JobDrawer'
 import { JobTable } from '../components/JobTable'
 import { StatusTiles } from '../components/StatusTiles'
@@ -12,12 +12,21 @@ export function JobsPage() {
     environment: '',
     application: '',
     status: '',
-    hours: 24,
+    hours: 0,
   })
   const [selected, setSelected] = useState<Job | null>(null)
 
   const jobsQ = useQuery({ queryKey: ['jobs', filters], queryFn: () => api.jobs(filters) })
-  const summaryQ = useQuery({ queryKey: ['summary', filters], queryFn: () => api.summary(filters) })
+  const tilesQ = useQuery({
+    queryKey: ['jobs', { ...filters, status: '' }],
+    queryFn: () => api.jobs({ ...filters, status: '' }),
+  })
+  const summary: Summary | undefined = tilesQ.data && {
+    total: tilesQ.data.length,
+    byStatus: STATUSES.map((s) => ({ status: s, count: tilesQ.data.filter((j) => j.status === s).length })),
+    hoursWindow: filters.hours,
+    generatedUtc: '',
+  }
   const envsQ = useQuery({ queryKey: ['environments'], queryFn: api.environments })
   // Unfiltered list, used only to populate the application dropdown.
   const allJobsQ = useQuery({
@@ -39,7 +48,7 @@ export function JobsPage() {
       </div>
 
       <StatusTiles
-        summary={summaryQ.data}
+        summary={summary}
         active={filters.status}
         onToggle={(s) => set({ status: filters.status === s ? '' : s })}
       />
@@ -77,6 +86,7 @@ export function JobsPage() {
           <select value={filters.hours} onChange={(e) => set({ hours: Number(e.target.value) })}>
             <option value={1}>Last hour</option>
             <option value={6}>Last 6 hours</option>
+            <option value={0}>All time</option>
             <option value={24}>Last 24 hours</option>
             <option value={72}>Last 3 days</option>
             <option value={168}>Last 7 days</option>

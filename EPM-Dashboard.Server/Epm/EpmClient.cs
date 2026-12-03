@@ -174,86 +174,96 @@ public sealed class EpmClient(
     }
 
     /// <summary>
-    /// Read-only: GET jobdefinitions and GET jobs?limit=&amp;offset= only. Nothing is ever POSTed, so the sync never
-    /// creates a job in the EPM job console. Jobs already running in Oracle are returned (everything if RunningOnly is off).
+    /// Reads the job console: GET jobdefinitions, then run the read-only JOBCONSOLE_EXPORT job (the same export the
+    /// Job Console page offers), download its CSV, parse every row into a <see cref="Job"/> and join it to its definition.
+    /// Covers every status unless Sync:RunningOnly is on. It does not run any real rule or job.
     /// </summary>
     private async Task<List<Job>> GetJobsForApplicationAsync(
         HttpClient http, EpmEnvironmentOptions env, string app, CancellationToken ct)
     {
         var definitions = await GetJobDefinitionsAsync(http, env, app, ct);
+        var jobTypes = definitions.Keys
+            .Select(k => k.Type.ToUpperInvariant()).Where(t => t.Length > 0).Distinct().ToList();
+
         var runningOnly = syncOptions.Value.RunningOnly;
-        var jobs = new List<Job>();
-        var offset = 0;
-        var hasMore = true;
+        var csv = await ExportJobConsoleAsync(http, env, app, jobTypes, runningOnly, syncOptions.Value.Days, ct);
+        var records = JobConsoleCsv.Parse(csv);
+        if (records.Count > 0)
+            logger.LogInformation("Job console export columns for {Environment}/{Application}: {Columns}",
+                env.ApplicationName, app, string.Join(" | ", records[0].Keys));
 
-        while (hasMore)
+        return records
+            .Select(r => JobConsoleCsv.ToJob(env.ApplicationName, app, r, definitions, runningOnly))
+            .Where(j => !j.Type.Equals("JOBCONSOLE_EXPORT", StringComparison.OrdinalIgnoreCase)) // our own export job
+            .ToList();
+    }
+
+    /// <summary>Runs JOBCONSOLE_EXPORT for the last <paramref name="days"/> days and returns the CSV text.</summary>
+    private static async Task<string> ExportJobConsoleAsync(
+        HttpClient http, EpmEnvironmentOptions env, string app, IReadOnlyList<string> jobTypes,
+        bool runningOnly, int days, CancellationToken ct)
+    {
+        var baseName = $"epmdash_{DateTime.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid().ToString("N")[..6]}";
+        var jobsPath = $"/HyperionPlanning/rest/{env.ApiVersion}/applications/{Uri.EscapeDataString(app)}/jobs";
+
+        var payload = new
         {
-            var path = $"/HyperionPlanning/rest/{env.ApiVersion}/applications/{Uri.EscapeDataString(app)}/jobs" +
-                       $"?limit={PageSize}&offset={offset}";
-            using var doc = await GetJsonAsync(http, env, path, ct);
-            var root = doc.RootElement;
-
-            var count = 0;
-            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            jobType = "JOBCONSOLE_EXPORT",
+            jobName = "EPM Dashboard job console export",
+            parameters = new Dictionary<string, string>
             {
-                foreach (var item in items.EnumerateArray())
-                {
-                    count++;
-                    var job = ToJob(env.ApplicationName, app, item, definitions);
-                    // Skip console-export jobs left behind by earlier syncs, and finished jobs when only running ones are wanted.
-                    if (job.Type.Equals("JOBCONSOLE_EXPORT", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (runningOnly && job.Status != JobStatus.Running) continue;
-                    jobs.Add(job);
-                }
+                ["fileName"] = baseName + ".csv",
+                ["ndays"] = Math.Max(1, days).ToString(),
+                ["jobTypes"] = jobTypes.Count > 0 ? string.Join(",", jobTypes) : "all",
+                ["jobStatusCodes"] = runningOnly ? "1" : "all", // 1 = Processing
+                ["exportErrorDetails"] = "false"
             }
+        };
 
-            hasMore = root.TryGetProperty("hasMore", out var hm) && hm.ValueKind == JsonValueKind.True && count > 0;
-            offset += count;
+        using var started = await SendJsonAsync(http, env, HttpMethod.Post, jobsPath, payload, ct);
+        var exportJobId = GetString(started.RootElement, "jobId") ?? GetString(started.RootElement, "jobID")
+            ?? throw new InvalidOperationException("Job console export did not return a job id.");
+
+        // Wait for the export job (status -1 = in progress, 0 = success).
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        while (true)
+        {
+            using var st = await GetJsonAsync(http, env, $"{jobsPath}/{exportJobId}", ct);
+            var code = GetInt(st.RootElement, "status");
+            if (code == 0) break;
+            if (code is not null and not -1)
+                throw new InvalidOperationException(
+                    $"Job console export failed: {GetString(st.RootElement, "details") ?? "status " + code}");
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Job console export did not finish in 2 minutes.");
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
         }
 
-        return jobs;
+        // The docs do not name the ZIP, so try the likely spellings of the requested file name.
+        foreach (var candidate in new[] { baseName + ".csv", baseName + ".zip", baseName + ".csv.zip", baseName })
+        {
+            var bytes = await TryDownloadAsync(http, env, candidate, ct);
+            if (bytes is not null) return JobConsoleCsv.ExtractCsv(bytes);
+        }
+
+        throw new InvalidOperationException(
+            $"Job console export finished but its file could not be downloaded (tried names based on '{baseName}').");
     }
 
-    private static Job ToJob(
-        string environment, string app, JsonElement item, Dictionary<(string Type, string Name), string> definitions)
+    /// <summary>GET /interop/rest/11.1.2.3.600/applicationsnapshots/{file}/contents; null if the file is not found.</summary>
+    private static async Task<byte[]?> TryDownloadAsync(
+        HttpClient http, EpmEnvironmentOptions env, string fileName, CancellationToken ct)
     {
-        var rawCode = GetInt(item, "status");
-        var text = GetString(item, "descriptiveStatus");
-        var name = GetString(item, "jobName") ?? "(unnamed)";
-        var type = GetString(item, "jobType") ?? "Unknown";
+        using var request = CreateRequest(env, HttpMethod.Get,
+            $"/interop/rest/11.1.2.3.600/applicationsnapshots/{Uri.EscapeDataString(fileName)}/contents");
+        request.Headers.Accept.Clear();
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
+        using var response = await http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return null;
 
-        var status = EpmStatusMapper.Map(text);
-        if (status == JobStatus.Unknown && rawCode == -1) status = JobStatus.Running; // -1 = in progress
-        definitions.TryGetValue((type.ToLowerInvariant(), name.ToLowerInvariant()), out var definitionJson);
-
-        return new Job(
-            Id: GetString(item, "jobId") ?? GetString(item, "id") ?? Guid.NewGuid().ToString("N"),
-            Environment: environment,
-            Application: app,
-            Name: name,
-            Type: type,
-            Status: status,
-            RawStatusCode: rawCode,
-            RawStatusText: text,
-            StartTime: GetTime(item, "startTime"),
-            EndTime: GetTime(item, "endTime"),
-            User: GetString(item, "user") ?? GetString(item, "userName"),
-            Details: GetString(item, "details"),
-            DefinitionJson: definitionJson,
-            StatusJson: item.GetRawText());
-    }
-
-    /// <summary>Oracle returns epoch milliseconds or a date string; accept both.</summary>
-    private static DateTimeOffset? GetTime(JsonElement e, string name)
-    {
-        if (!e.TryGetProperty(name, out var p)) return null;
-        if (p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var ms) && ms > 0)
-            return DateTimeOffset.FromUnixTimeMilliseconds(ms);
-        if (p.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(p.GetString(), System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.AssumeUniversal, out var dt))
-            return dt;
-        return null;
+        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+        // Errors can come back as 200 with a JSON body.
+        if (response.Content.Headers.ContentType?.MediaType == "application/json") return null;
+        return bytes;
     }
 
     /// <summary>

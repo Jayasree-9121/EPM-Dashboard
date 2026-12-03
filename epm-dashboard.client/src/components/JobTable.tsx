@@ -26,7 +26,7 @@ export function JobTable({ jobs, onSelect }: Props) {
           {jobs.map((j) => (
             <tr key={`${j.environment}-${j.application}-${j.id}`} onClick={() => onSelect(j)}>
               <td>
-                <span className={`badge status-${j.status}`}>Cmpleted</span>
+                <span className={`badge status-${j.status}`}>{j.status}</span>
               </td>
               <td>{j.environment}</td>
               <td>{j.application}</td>

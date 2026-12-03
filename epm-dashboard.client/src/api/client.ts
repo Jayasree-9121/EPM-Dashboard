@@ -10,14 +10,23 @@ async function get<T>(path: string, params: Record<string, string | number>): Pr
   return res.json() as Promise<T>
 }
 
+// The server returns every stored job; filtering happens here. hours <= 0 means "all time".
+export function filterJobs(jobs: Job[], f: JobFilters): Job[] {
+  const cutoff = f.hours > 0 ? Date.now() - f.hours * 3600_000 : null
+  return jobs.filter((j) => {
+    if (f.environment && j.environment.toLowerCase() !== f.environment.toLowerCase()) return false
+    if (f.application && j.application.toLowerCase() !== f.application.toLowerCase()) return false
+    if (f.status && j.status !== f.status) return false
+    if (cutoff !== null && j.status !== 'Running') {
+      const t = j.startTime ? new Date(j.startTime).getTime() : 0
+      if (t < cutoff) return false
+    }
+    return true
+  })
+}
+
 export const api = {
-  jobs: (f: JobFilters) =>
-    get<Job[]>('/api/jobs', {
-      environment: f.environment,
-      application: f.application,
-      status: f.status,
-      hours: f.hours,
-    }),
+  jobs: async (f: JobFilters) => filterJobs(await get<Job[]>('/api/jobs', {}), f),
   summary: (f: JobFilters) =>
     get<Summary>('/api/summary', {
       environment: f.environment,
