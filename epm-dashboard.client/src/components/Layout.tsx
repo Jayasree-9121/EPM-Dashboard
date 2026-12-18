@@ -47,7 +47,7 @@ export function Layout() {
       <header className="header">
         <button className="icon-btn menu-btn" onClick={() => setNavOpen((o) => !o)} aria-label="Toggle menu">
           ☰
-        </button>
+        </button> 
         <div className="brand">
           {/* <span className="logo">E</span> */}
           <span className="brand-name text-center">EPM Job Monitor</span>

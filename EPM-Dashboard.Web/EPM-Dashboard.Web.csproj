@@ -1,0 +1,38 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EPM_Dashboard.Web</RootNamespace>
+    <SpaRoot>ClientApp</SpaRoot>
+    <UserSecretsId>aae75139-fd56-4809-8285-662a5790aa58</UserSecretsId>
+  </PropertyGroup>
+
+<ItemGroup>
+    <ProjectReference Include="..\EPM-Dashboard.Concerns\EPM-Dashboard.Concerns.csproj" />
+    <ProjectReference Include="..\EPM-Dashboard.Contracts\EPM-Dashboard.Contracts.csproj" />
+    <ProjectReference Include="..\EPM-Dashboard.Providers\EPM-Dashboard.Providers.csproj" />
+  </ItemGroup>
+
+  <!-- Show the React app in Solution Explorer, but keep it out of compile/publish and hide node_modules and dist. -->
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);ClientApp\node_modules\**;ClientApp\dist\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="ClientApp\**" />
+    <Content Remove="ClientApp\**" />
+    <EmbeddedResource Remove="ClientApp\**" />
+    <None Include="ClientApp\**" Exclude="ClientApp\node_modules\**;ClientApp\dist\**" />
+  </ItemGroup>
+
+  <!-- Build the React client into wwwroot so the API serves it on the same port. -->
+  <Target Name="BuildClient" BeforeTargets="BeforeBuild" Condition="'$(SkipClientBuild)' != 'true'">
+    <Exec Command="npm install" WorkingDirectory="$(SpaRoot)" Condition="!Exists('$(SpaRoot)\node_modules')" />
+    <Exec Command="npm run build" WorkingDirectory="$(SpaRoot)" />
+  </Target>
+
+</Project>
+
+
+

@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EPM_Dashboard.Providers</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EPM-Dashboard.Concerns\EPM-Dashboard.Concerns.csproj" />
+    <ProjectReference Include="..\EPM-Dashboard.Contracts\EPM-Dashboard.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>
+
